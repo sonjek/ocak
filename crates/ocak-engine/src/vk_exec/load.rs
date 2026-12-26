@@ -13,6 +13,15 @@ pub(super) fn moe_prefill_batch(free: u64, row_bytes: u64, ring_chunk: Option<us
     pb
 }
 
+/// Prefill batch of a dense model that fills more than half of VRAM; arguments as in `moe_prefill_batch`.
+pub(super) fn dense_prefill_batch(free: u64, row_bytes: u64) -> usize {
+    if PREFILL_BATCH as u64 * row_bytes + PREFILL_BATCH_MARGIN_DENSE <= free {
+        PREFILL_BATCH
+    } else {
+        PREFILL_BATCH_TIGHT
+    }
+}
+
 /// Times both ways of computing with weights in host memory on this machine (about 0.1 s), with the model's own FFN
 /// matrices. Also returns the threads the CPU was fastest with: one per core usually, as memory is the limit.
 fn measure_rates(ctx: &Arc<VkContext>, g: &GgufFile) -> Option<(Rates, rayon::ThreadPool)> {
@@ -1067,7 +1076,8 @@ impl VkExec {
         };
         // Everything large is allocated by now, so the free VRAM is what the batch buffers below can use.
         let pb = match crate::gpu_mem::free_vram(&ctx) {
-            Some(free) if cfg.moe.is_some() => {
+            // Large dense models not on an integrated GPU, whose KV cache still grows after this.
+            Some(free) if cfg.moe.is_some() || (g.file_len() > ctx.vram_bytes() / 2 && !crate::gpu_mem::is_uma(&ctx)) => {
                 let row_floats = (7 + cfg.n_deepstack.max(1)) * cfg.n_embd
                     + 5 * qd
                     + 2 * cfg.kv_dim()
@@ -1078,7 +1088,12 @@ impl VkExec {
                     + 2 * max_conv_ch
                     + 3 * max_v_dim
                     + 2 * max_v_heads;
-                let pb = moe_prefill_batch(free, row_floats as u64 * 4, swa_plan.as_ref().map(|p| p.chunk));
+                let row_bytes = row_floats as u64 * 4;
+                let pb = if cfg.moe.is_some() {
+                    moe_prefill_batch(free, row_bytes, swa_plan.as_ref().map(|p| p.chunk))
+                } else {
+                    dense_prefill_batch(free, row_bytes)
+                };
                 // An integrated GPU copies no experts, and is slow enough for one layer over 2048 rows to take seconds.
                 if crate::gpu_mem::is_uma(&ctx) {
                     pb.min(PREFILL_BATCH)

@@ -20,7 +20,7 @@ use canvas::Canvas;
 use kv::{dequant_q8_words, quant_q8_words};
 use layers::pre_norm;
 #[cfg(test)]
-use load::moe_prefill_batch;
+use load::{dense_prefill_batch, moe_prefill_batch};
 use load::{qk_norm_dims, upload_f32, upload_weight};
 use lora::MaskLora;
 
@@ -49,7 +49,7 @@ struct SlotRow {
 /// Largest prefill chunk (tokens per batched forward). 512 halves the dispatch count of a long
 /// prompt and keeps small matrices (k/v projections: m = 256-1024) from leaving most of the GPU
 /// idle (+3-8% prefill on 2-9B models), but its activation buffers cost ~0.3-0.6 MB per token,
-/// so models that fill more than half of VRAM keep 256.
+/// so models that fill more than half of VRAM get it only with `PREFILL_BATCH_MARGIN_DENSE` to spare.
 const PREFILL_BATCH: usize = 512;
 const PREFILL_BATCH_TIGHT: usize = 256;
 /// Largest prefill batch of MoE models: each expert gets few rows of a batch, and layers with host-resident experts copy
@@ -58,6 +58,8 @@ const PREFILL_BATCH_TIGHT: usize = 256;
 const PREFILL_BATCH_MOE: usize = 2048;
 /// VRAM left free next to the batch buffers of a MoE model.
 const PREFILL_BATCH_MARGIN: u64 = 384 << 20;
+/// The same for a large dense model, which gains only a few percent: a nearly full card keeps the smaller batch.
+const PREFILL_BATCH_MARGIN_DENSE: u64 = 1 << 30;
 /// Most layers recorded per queue submit during batched prefill; `SubmitPacer` lowers it as the context grows.
 const LAYERS_PER_SUBMIT: usize = 8;
 /// Prefill chunk used when some layer weight format has no tiled matmul kernel.

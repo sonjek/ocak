@@ -10,3 +10,11 @@ fn moe_prefill_batch_fits_vram_and_ring() {
     assert_eq!(moe_prefill_batch(u64::MAX, row, Some(512)), 512);
     const { assert!(PREFILL_BATCH <= crate::swa_pool::SWA_CHUNK) };
 }
+
+#[test]
+fn dense_prefill_batch_leaves_room_on_a_full_card() {
+    let row = 500 << 10; // Muse Glimmer 30B: about 500 KB per token
+    assert_eq!(dense_prefill_batch(u64::MAX, row), PREFILL_BATCH);
+    assert_eq!(dense_prefill_batch(1274 << 20, row), PREFILL_BATCH); // 250 MiB of buffers and 1 GiB left
+    assert_eq!(dense_prefill_batch(1273 << 20, row), PREFILL_BATCH_TIGHT);
+}
